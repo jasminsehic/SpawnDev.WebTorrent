@@ -1591,7 +1591,11 @@ public partial class Torrent : IAsyncDisposable
         // streaming media player's small high-priority tail (moov) request to actually outrank the front.
         _selections.Insert(new SelectionItem { From = start, To = end, Priority = priority, IsStreamSelection = isStreamSelection });
         RefreshSelectedPieceAccounting();
-        if (_selectedVerifiedPieceCount < _selectedPieceIndices.Count) Done = false;
+        if (_selectedVerifiedPieceCount < _selectedPieceIndices.Count ||
+            (_selections.Length == 0 && _verifiedPieceCount < Bitfield.Length))
+            Done = false;
+        else if (!Done)
+            CheckDone();
         UpdatePartialSeedState();
         UpdateWires();
     }
@@ -1604,10 +1608,14 @@ public partial class Torrent : IAsyncDisposable
         // abandoned stream's pieces stop being prioritized.
         _selections.Remove(new SelectionItem { From = start, To = end, IsStreamSelection = isStreamSelection });
         RefreshSelectedPieceAccounting();
-        if (_selections.Length == 0 || _selectedVerifiedPieceCount == _selectedPieceIndices.Count)
+        bool selectedWorkComplete = _selections.Length > 0
+            ? _selectedVerifiedPieceCount == _selectedPieceIndices.Count
+            : _verifiedPieceCount == Bitfield.Length;
+        if (!selectedWorkComplete)
+            Done = false;
+        else if (!Done)
             CheckDone();
-        else
-            UpdatePartialSeedState();
+        UpdatePartialSeedState();
         UpdateWires();
     }
 
@@ -2036,9 +2044,10 @@ public partial class Torrent : IAsyncDisposable
         // A torrent restored paused never ran SetMetadata's default-select (that's gated on !Paused), so it has no
         // selections and UpdateWires would request nothing. Select all remaining pieces now so resume actually
         // downloads. (No-op when already selected, deselect-mode, or complete.)
-        if (!_deselect && Pieces.Length > 0 && !Done && _selections.Length == 0)
+        if (!_deselect && Pieces.Length > 0 && _verifiedPieceCount < Bitfield.Length && _selections.Length == 0)
         {
             _selections.Insert(new SelectionItem { From = 0, To = Pieces.Length - 1, Priority = 0 });
+            Done = false;
         }
         RefreshSelectedPieceAccounting();
         UpdatePartialSeedState();
