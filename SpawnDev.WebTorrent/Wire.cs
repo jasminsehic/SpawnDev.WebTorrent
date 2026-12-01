@@ -429,9 +429,9 @@ public class Wire : IAsyncDisposable
     public async Task SetUploadOnlyAsync(bool uploadOnly)
     {
         int value = uploadOnly ? 1 : 0;
-        if (ExtendedHandshake.TryGetValue("upload_only", out var current) &&
-            (current is int i && i == value || current is long l && l == value))
-            return;
+        bool wasUploadOnly = ExtendedHandshake.TryGetValue("upload_only", out var current) &&
+            (current is int i && i == 1 || current is long l && l == 1);
+        if (wasUploadOnly == uploadOnly) return;
 
         ExtendedHandshake["upload_only"] = value;
         if (_handshakeSent && PeerExtensions.Extended)
