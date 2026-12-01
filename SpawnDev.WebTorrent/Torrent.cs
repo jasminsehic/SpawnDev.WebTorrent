@@ -1624,7 +1624,10 @@ public partial class Torrent : IAsyncDisposable
         for (int i = start; i <= end; i++)
         {
             if (_critical.TryAdd(i, true) && i >= 0 && i < Bitfield.Length && !Bitfield[i])
+            {
                 _criticalMissingCount++;
+                Done = false;
+            }
         }
         UpdatePartialSeedState();
         // Kick the request loop immediately so read-awaited pieces are fetched now.
