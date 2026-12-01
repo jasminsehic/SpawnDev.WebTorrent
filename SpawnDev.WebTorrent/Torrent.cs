@@ -191,12 +191,28 @@ public partial class Torrent : IAsyncDisposable
 
     /// <summary>Current tracker counters. Left is based on torrent-wide verified bytes,
     /// not the currently selected files.</summary>
+    private long VerifiedBytes
+    {
+        get
+        {
+            long total = 0;
+            for (int i = 0; i < Bitfield.Length; i++)
+            {
+                if (!Bitfield[i]) continue;
+                total += i < _pieceLengths.Length
+                    ? _pieceLengths[i]
+                    : (i == Bitfield.Length - 1 ? LastPieceLength : PieceLength);
+            }
+            return Math.Min(total, Length);
+        }
+    }
+
     public AnnounceOptions CurrentAnnounceOptions() => new()
     {
         Event = IsPartialSeed ? "paused" : null,
         Uploaded = UploadedTotal,
         Downloaded = Downloaded,
-        Left = Math.Max(0, Length - Bep21State.VerifiedBytes(Bitfield, Length, PieceLength)),
+        Left = Math.Max(0, Length - VerifiedBytes),
         Port = _client?.AdvertisedTcpPort ?? 0
     };
 
