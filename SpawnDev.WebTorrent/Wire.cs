@@ -423,6 +423,21 @@ public class Wire : IAsyncDisposable
         return Extended(extId, payload);
     }
 
+    /// <summary>Set BEP 21 upload_only in the extended handshake. If the handshake
+    /// has already been sent, send an updated extended handshake without repeating
+    /// the BitTorrent handshake.</summary>
+    public async Task SetUploadOnlyAsync(bool uploadOnly)
+    {
+        int value = uploadOnly ? 1 : 0;
+        if (ExtendedHandshake.TryGetValue("upload_only", out var current) &&
+            (current is int i && i == value || current is long l && l == value))
+            return;
+
+        ExtendedHandshake["upload_only"] = value;
+        if (_handshakeSent && PeerExtensions.Extended)
+            await _sendExtendedHandshake();
+    }
+
     // ========================
     // HANDSHAKE
     // ========================
