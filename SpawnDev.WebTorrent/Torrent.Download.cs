@@ -1001,6 +1001,7 @@ public partial class Torrent
     /// </summary>
     public void OnWireWithMetadata(Wire wire)
     {
+        if (wire.Type != "webSeed") _ = wire.SetUploadOnlyAsync(IsPartialSeed);
         wire.SetTimeout(PieceTimeoutMs);
 
         // Send our bitfield (or HaveNone if empty)
@@ -1099,7 +1100,11 @@ public partial class Torrent
 
     private void CheckDone()
     {
-        if (Done) return;
+        if (Done)
+        {
+            UpdatePartialSeedState();
+            return;
+        }
 
         // Counters are maintained as pieces change and rebuilt only when metadata,
         // the bitfield or selections are replaced. Completion is O(1) per piece.
@@ -1125,6 +1130,7 @@ public partial class Torrent
             // way - the store serves from piece files until the unpack finishes.
             StartUnpackIfNeeded();
         }
+        UpdatePartialSeedState();
     }
 
     // ========================
