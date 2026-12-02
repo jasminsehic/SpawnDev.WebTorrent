@@ -22,65 +22,57 @@ public class SelectionItem
 /// </summary>
 public class Selections : IEnumerable<SelectionItem>
 {
+    private readonly object _sync = new();
     private readonly List<SelectionItem> _items = new();
 
-    public int Length => _items.Count;
+    public int Length { get { lock (_sync) return _items.Count; } }
 
     public SelectionItem? Get(int index)
-        => index >= 0 && index < _items.Count ? _items[index] : null;
+    {
+        lock (_sync)
+            return index >= 0 && index < _items.Count ? _items[index] : null;
+    }
 
     public void Swap(int i, int j)
-        => (_items[i], _items[j]) = (_items[j], _items[i]);
+    {
+        lock (_sync)
+            (_items[i], _items[j]) = (_items[j], _items[i]);
+    }
 
-    public void Clear() => _items.Clear();
+    public void Clear()
+    {
+        lock (_sync) _items.Clear();
+    }
 
     public void Sort(Comparison<SelectionItem>? sortFn = null)
     {
-        sortFn ??= (a, b) => a.From - b.From;
-        _items.Sort(sortFn);
+        lock (_sync)
+        {
+            sortFn ??= (a, b) => a.From - b.From;
+            _items.Sort(sortFn);
+        }
     }
 
     public void Insert(SelectionItem newItem)
     {
-        if (newItem.From > newItem.To)
-            throw new ArgumentException("Invalid interval");
-        if (!newItem.IsStreamSelection)
-            Concatenate(newItem);
-        _items.Add(newItem);
-        // Sort by priority descending so high-priority selections are tried first
-        _items.Sort((a, b) => b.Priority - a.Priority);
+        lock (_sync)
+        {
+            if (newItem.From > newItem.To)
+                throw new ArgumentException("Invalid interval");
+            if (!newItem.IsStreamSelection)
+                Concatenate(newItem);
+            _items.Add(newItem);
+            // Sort by priority descending so high-priority selections are tried first
+            _items.Sort((a, b) => b.Priority - a.Priority);
+        }
     }
 
     public void Concatenate(SelectionItem newItem)
     {
-        for (int i = 0; i < _items.Count; i++)
+        lock (_sync)
         {
-            var existing = _items[i];
-            if (existing.IsStreamSelection) continue;
-
-            if (IsLowerIntersecting(newItem, existing))
-                newItem.From = existing.From;
-            else if (IsUpperIntersecting(newItem, existing))
-                newItem.To = existing.To;
-            else if (IsInsideExisting(newItem, existing))
+            for (int i = 0; i < _items.Count; i++)
             {
-                newItem.From = existing.From;
-                newItem.To = existing.To;
-            }
-            else if (IsCoveringExisting(newItem, existing))
-                continue;
-            else
-                continue;
-
-            MergePriorityAndNotify(newItem, existing);
-        }
-        Remove(newItem);
-    }
-
-    public void Remove(SelectionItem item)
-    {
-        for (int i = 0; i < _items.Count; i++)
-        {
             var existing = _items[i];
             if (existing.IsStreamSelection != item.IsStreamSelection) continue;
 
@@ -134,6 +126,7 @@ public class Selections : IEnumerable<SelectionItem>
                     _items.RemoveAt(i);
                     i--;
                 }
+                }
             }
         }
     }
@@ -174,8 +167,9 @@ public class Selections : IEnumerable<SelectionItem>
 
     public IEnumerator<SelectionItem> GetEnumerator()
     {
-        for (int i = 0; i < _items.Count; i++)
-            yield return _items[i];
+        SelectionItem[] snapshot;
+        lock (_sync) snapshot = _items.ToArray();
+        return ((IEnumerable<SelectionItem>)snapshot).GetEnumerator();
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
