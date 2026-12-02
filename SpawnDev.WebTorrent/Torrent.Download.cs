@@ -106,6 +106,7 @@ public partial class Torrent
     public string Strategy { get; set; } = "rarest";  // JS default is "sequential" but rarest is correct for interop
     public bool Done { get; set; }
     private bool _onDoneRaised;
+    internal void MarkCompletionNotificationRaised() => _onDoneRaised = true;
     public bool Ready { get; set; }
     public bool[] Bitfield { get; set; } = Array.Empty<bool>();
 
