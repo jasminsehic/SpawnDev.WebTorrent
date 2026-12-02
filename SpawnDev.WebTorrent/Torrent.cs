@@ -186,7 +186,7 @@ public partial class Torrent : IAsyncDisposable
     public bool IsPartialSeed => HasMetadata && !Paused && !Destroyed && Bitfield.Length > 0
         && _verifiedPieceCount > 0 && _verifiedPieceCount < Bitfield.Length
         && _selections.Length > 0
-        && _selectedVerifiedPieceCount == _selectedPieceIndices.Count
+        && (_selections.Length == 0 ? _deselect : _selectedVerifiedPieceCount == _selectedPieceIndices.Count)
         && _criticalMissingCount == 0;
 
     /// <summary>Current tracker counters. Left is based on torrent-wide verified bytes,
@@ -207,9 +207,14 @@ public partial class Torrent : IAsyncDisposable
         }
     }
 
+    private bool StablePartialSeed
+    {
+        get { lock (_partialSeedLock) return _lastPartialSeed; }
+    }
+
     public AnnounceOptions CurrentAnnounceOptions() => new()
     {
-        Event = IsPartialSeed ? "paused" : null,
+        Event = StablePartialSeed ? "paused" : null,
         Uploaded = UploadedTotal,
         Downloaded = Downloaded,
         Left = Math.Max(0, Length - VerifiedBytes),
