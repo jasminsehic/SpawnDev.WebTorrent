@@ -216,14 +216,56 @@ public partial class Torrent : IAsyncDisposable
         Port = _client?.AdvertisedTcpPort ?? 0
     };
 
+    private readonly object _partialSeedLock = new();
     private bool _lastPartialSeed;
+    private Timer? _partialSeedTimer;
+
     private void UpdatePartialSeedState()
     {
         bool current = IsPartialSeed;
-        if (current == _lastPartialSeed) return;
-        _lastPartialSeed = current;
+        bool announceResume = false;
+        lock (_partialSeedLock)
+        {
+            if (current)
+            {
+                if (_lastPartialSeed) return;
+                // Enter upload-only only after the state has settled. Streaming reads can
+                // briefly mark one missing piece critical; coalesce those short transitions.
+                if (_partialSeedTimer == null)
+                    _partialSeedTimer = new Timer(_ => FlushPartialSeedState(), null, 500, Timeout.Infinite);
+                else
+                    _partialSeedTimer.Change(500, Timeout.Infinite);
+                return;
+            }
+
+            _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            if (_lastPartialSeed)
+            {
+                _lastPartialSeed = false;
+                announceResume = true;
+            }
+        }
+
+        if (announceResume) ApplyPartialSeedState(false);
+    }
+
+    private void FlushPartialSeedState()
+    {
+        bool announce = false;
+        lock (_partialSeedLock)
+        {
+            if (Destroyed || _lastPartialSeed || !IsPartialSeed) return;
+            _lastPartialSeed = true;
+            _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            announce = true;
+        }
+        if (announce) ApplyPartialSeedState(true);
+    }
+
+    private void ApplyPartialSeedState(bool partialSeed)
+    {
         foreach (var wire in Wires.ToArray())
-            if (wire.Type != "webSeed") _ = wire.SetUploadOnlyAsync(current);
+            if (wire.Type != "webSeed") _ = wire.SetUploadOnlyAsync(partialSeed);
         if (_discovery != null && !Destroyed)
             _ = _discovery.AnnounceAsync(CurrentAnnounceOptions());
     }
@@ -2068,6 +2110,8 @@ public partial class Torrent : IAsyncDisposable
     {
         if (Destroyed) return;
         Destroyed = true;
+        _partialSeedTimer?.Dispose();
+        _partialSeedTimer = null;
 
         // 🔴 FLUSH THE CACHE BEFORE TEARING DOWN, or disposing ABANDONS it.
         //
