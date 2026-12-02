@@ -223,43 +223,40 @@ public partial class Torrent : IAsyncDisposable
     private void UpdatePartialSeedState()
     {
         bool current = IsPartialSeed;
-        bool announceResume = false;
         lock (_partialSeedLock)
         {
-            if (current)
+            if (current == _lastPartialSeed)
             {
-                if (_lastPartialSeed) return;
-                // Enter upload-only only after the state has settled. Streaming reads can
-                // briefly mark one missing piece critical; coalesce those short transitions.
-                if (_partialSeedTimer == null)
-                    _partialSeedTimer = new Timer(_ => FlushPartialSeedState(), null, 500, Timeout.Infinite);
-                else
-                    _partialSeedTimer.Change(500, Timeout.Infinite);
+                _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
                 return;
             }
 
-            _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-            if (_lastPartialSeed)
-            {
-                _lastPartialSeed = false;
-                announceResume = true;
-            }
+            // Streaming reads can briefly mark successive pieces critical. Debounce
+            // both entering and leaving upload-only so transient reads do not create
+            // tracker announce storms or repeated extended-handshake updates.
+            if (_partialSeedTimer == null)
+                _partialSeedTimer = new Timer(_ => FlushPartialSeedState(), null,
+                    TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
+            else
+                _partialSeedTimer.Change(TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
         }
-
-        if (announceResume) ApplyPartialSeedState(false);
     }
 
     private void FlushPartialSeedState()
     {
-        bool announce = false;
+        bool? nextState = null;
         lock (_partialSeedLock)
         {
-            if (Destroyed || _lastPartialSeed || !IsPartialSeed) return;
-            _lastPartialSeed = true;
+            if (Destroyed) return;
+            bool current = IsPartialSeed;
+            if (current != _lastPartialSeed)
+            {
+                _lastPartialSeed = current;
+                nextState = current;
+            }
             _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-            announce = true;
         }
-        if (announce) ApplyPartialSeedState(true);
+        if (nextState.HasValue) ApplyPartialSeedState(nextState.Value);
     }
 
     private void ApplyPartialSeedState(bool partialSeed)
@@ -2110,6 +2107,11 @@ public partial class Torrent : IAsyncDisposable
     {
         if (Destroyed) return;
         Destroyed = true;
+        lock (_partialSeedLock)
+        {
+            _partialSeedTimer?.Dispose();
+            _partialSeedTimer = null;
+        }
         _partialSeedTimer?.Dispose();
         _partialSeedTimer = null;
 
