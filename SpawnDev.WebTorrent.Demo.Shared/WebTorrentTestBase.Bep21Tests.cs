@@ -169,7 +169,7 @@ public abstract partial class WebTorrentTestBase
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var accept = listener.AcceptTcpClientAsync();
+        var accept = listener.AcceptTcpClientAsync().AsTask();
         var outgoing = new TcpPeer(initiator: true);
         await outgoing.ConnectAsync($"127.0.0.1:{port}");
         using var accepted = await accept.WaitAsync(TimeSpan.FromSeconds(10));
