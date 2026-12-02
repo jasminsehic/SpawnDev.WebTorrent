@@ -1677,10 +1677,13 @@ public partial class Torrent : IAsyncDisposable
     {
         for (int i = start; i <= end; i++)
         {
-            if (_critical.TryAdd(i, true) && i >= 0 && i < Bitfield.Length && !Bitfield[i])
+            lock (_completionLock)
             {
-                lock (_completionLock) _criticalMissingCount++;
-                Done = false;
+                if (_critical.TryAdd(i, true) && i >= 0 && i < Bitfield.Length && !Bitfield[i])
+                {
+                    _criticalMissingCount++;
+                    Done = false;
+                }
             }
         }
         UpdatePartialSeedState();
@@ -1847,9 +1850,10 @@ public partial class Torrent : IAsyncDisposable
                 // its prior read). Without the finally, ThrowIfCancellationRequested throws before this line and
                 // the piece leaks into _critical forever - the critical-first pass then burns every pass on stale
                 // pieces and the sort grows unbounded.
-                if (_critical.TryRemove(pieceIdx, out _) && !Bitfield[pieceIdx])
+                lock (_completionLock)
                 {
-                    lock (_completionLock) _criticalMissingCount--;
+                    if (_critical.TryRemove(pieceIdx, out _) && !Bitfield[pieceIdx])
+                        _criticalMissingCount--;
                 }
                 UpdatePartialSeedState();
                 if (TraceEnsurePiece)
