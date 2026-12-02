@@ -2131,9 +2131,6 @@ public partial class Torrent : IAsyncDisposable
             _partialSeedTimer?.Dispose();
             _partialSeedTimer = null;
         }
-        _partialSeedTimer?.Dispose();
-        _partialSeedTimer = null;
-
         // 🔴 FLUSH THE CACHE BEFORE TEARING DOWN, or disposing ABANDONS it.
         //
         // Persistence is issued asynchronously when metadata arrives and again when a Lazy-Hash torrent
