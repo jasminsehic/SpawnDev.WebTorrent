@@ -116,7 +116,7 @@ public partial class Torrent
     private int _selectedVerifiedPieceCount;
     private int _criticalMissingCount;
 
-    private void RebuildCompletionAccounting()
+    internal void RebuildCompletionAccounting()
     {
         _verifiedPieceCount = Bitfield.Count(have => have);
         _selectedPieceIndices.Clear();
