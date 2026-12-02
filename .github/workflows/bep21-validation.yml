@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   bep21:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       PMT_FILTER: Bep21
@@ -35,10 +35,8 @@ jobs:
       - name: Build test project
         run: dotnet build PlaywrightMultiTest/PlaywrightMultiTest.csproj --configuration Release --no-restore
 
-      - name: Install Chrome and Playwright dependencies
-        shell: bash
-        run: |
-          pwsh PlaywrightMultiTest/bin/Release/net10.0/playwright.ps1 install --with-deps chrome
+      - name: Install Playwright Chromium and dependencies
+        run: pwsh PlaywrightMultiTest/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
 
       - name: Run BEP 21 tests
         shell: bash
