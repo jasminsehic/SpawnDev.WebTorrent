@@ -272,7 +272,9 @@ public partial class Torrent : IAsyncDisposable
             for (int i = 0; i < Pieces.Length; i++)
             {
                 if (i < Bitfield.Length && Bitfield[i])
-                    dl += (i == Pieces.Length - 1) ? LastPieceLength : PieceLength;
+                    dl += i < _pieceLengths.Length
+                        ? _pieceLengths[i]
+                        : (i == Pieces.Length - 1 ? LastPieceLength : PieceLength);
                 else if (Pieces[i] != null && Pieces[i].Length > 0)
                     dl += Pieces[i].Length - Pieces[i].Missing;
             }
