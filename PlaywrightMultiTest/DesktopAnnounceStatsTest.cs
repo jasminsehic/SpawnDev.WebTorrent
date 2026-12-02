@@ -130,9 +130,13 @@ public class DesktopAnnounceStatsTest
             () => partialTorrent.Bitfield[0] && partialTorrent.IsPartialSeed,
             "The first selected piece was not downloaded or the client did not enter partial-seed state");
         var expectedLeft = payload.Length - pieceLength;
-        var announce = partialTorrent.CurrentAnnounceOptions();
-        Assert.That(announce.Event, Is.EqualTo("paused"), "The partial seed must announce event=paused");
-        Assert.That(announce.Left, Is.EqualTo(expectedLeft), "The paused announce must report torrent-wide remaining bytes");
+        // Partial-seed transitions are deliberately debounced to avoid tracker and
+        // handshake flapping during streaming. Wait for the stable announce state,
+        // rather than asserting immediately on the instantaneous selection state.
+        await WaitForAsync(
+            () => partialTorrent.CurrentAnnounceOptions().Event == "paused"
+                && partialTorrent.CurrentAnnounceOptions().Left == expectedLeft,
+            "The partial seed did not settle into a paused announce with torrent-wide remaining bytes");
 
         // Verify the actual HTTP tracker received the paused announce on the wire, including its left value.
         await WaitForAsync(
