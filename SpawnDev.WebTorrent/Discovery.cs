@@ -53,7 +53,7 @@ public class Discovery : IAsyncDisposable
         if (s == null) return opts;
         return new AnnounceOptions
         {
-            Event = opts.Event, Port = opts.Port, Numwant = opts.Numwant,
+            Event = opts.Event, Port = opts.Port > 0 ? opts.Port : s.Port, Numwant = opts.Numwant,
             Uploaded = s.Uploaded, Downloaded = s.Downloaded, Left = s.Left,
         };
     }
@@ -223,13 +223,17 @@ public class Discovery : IAsyncDisposable
     /// <summary>Announce completion to all trackers.</summary>
     public async Task CompleteAsync()
     {
-        await AnnounceAsync(new AnnounceOptions { Event = "completed" });
+        var opts = PeriodicOptions(_currentStats?.Invoke() ?? _lastOptions);
+        opts.Event = "completed";
+        await AnnounceAsync(opts);
     }
 
     /// <summary>Announce stopped to all trackers.</summary>
     public async Task StopAsync()
     {
-        await AnnounceAsync(new AnnounceOptions { Event = "stopped" });
+        var opts = PeriodicOptions(_currentStats?.Invoke() ?? _lastOptions);
+        opts.Event = "stopped";
+        await AnnounceAsync(opts);
     }
 
     // ========================
