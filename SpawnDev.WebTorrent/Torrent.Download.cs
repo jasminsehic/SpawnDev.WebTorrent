@@ -1128,8 +1128,8 @@ public partial class Torrent
         // the bitfield or selections are replaced. Completion is O(1) per piece.
         var completion = CompletionSnapshot();
         bool allDone = _selections.Length > 0
-            ? completion.selectedVerified == completion.selectedCount
-            : completion.verified == Bitfield.Length;
+            ? completion.selectedCount > 0 && completion.selectedVerified == completion.selectedCount
+            : Bitfield.Length > 0 && completion.verified == Bitfield.Length;
 
         if (allDone)
         {
