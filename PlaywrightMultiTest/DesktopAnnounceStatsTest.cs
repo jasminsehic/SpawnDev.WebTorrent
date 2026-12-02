@@ -152,6 +152,17 @@ public class DesktopAnnounceStatsTest
             "The original seeder did not leave the signaling tracker");
         Assert.That(partialTorrent.IsPartialSeed, Is.True);
 
+        // Inspect the real WebSocket tracker's own room state. Its protocol model
+        // does not retain the raw event/left fields, but a paused partial seed must
+        // remain a leecher (never be promoted to seeder by a left=0 announce).
+        var partialRoom = signalingTracker.Tracker.Rooms.Values.Single();
+        Assert.That(partialRoom.Peers.Count, Is.EqualTo(1));
+        Assert.That(partialRoom.SeederCount, Is.Zero,
+            "The real tracker must not classify a partial seed as a seeder");
+        Assert.That(partialRoom.LeechCount, Is.EqualTo(1));
+        Assert.That(partialRoom.Peers.Values.Single().IsSeeder, Is.False,
+            "The real tracker's peer state must remain non-seeder after the paused announce");
+
         // A fresh, real WebTorrent client joins through the WebSocket tracker. With no full seed left,
         // successfully downloading and verifying piece zero proves the partial seed served real data.
         await using var peerClient = new WebTorrentClient(Isolated());
