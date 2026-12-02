@@ -98,24 +98,42 @@ public abstract partial class WebTorrentTestBase
     }
 
     [TestMethod]
-    public async Task Bep21_ExtendedHandshake_UpdatesUploadOnlyOnExistingWire()
+    public async Task Bep21_ExtendedHandshake_UpdatesUploadOnlyWithoutRedundantInitialHandshake()
     {
         var a = new Wire();
         var b = new Wire();
+        int receivedHandshakes = 0;
+        b.OnExtended += (name, _) =>
+        {
+            if (name == "handshake") Interlocked.Increment(ref receivedHandshakes);
+        };
         a.SendRaw = data => { b.DataReceived(data); return Task.CompletedTask; };
         b.SendRaw = data => { a.DataReceived(data); return Task.CompletedTask; };
         try
         {
-            await a.SetUploadOnlyAsync(true);
             await a.Handshake(new byte[20], Enumerable.Repeat((byte)'A', 20).ToArray());
             await b.Handshake(new byte[20], Enumerable.Repeat((byte)'B', 20).ToArray());
             await Task.Delay(150);
-            if (b.PeerExtendedHandshake == null
-                || Convert.ToInt64(b.PeerExtendedHandshake["upload_only"]) != 1)
-                throw new Exception("Initial upload_only=1 was not delivered");
+            if (receivedHandshakes != 1)
+                throw new Exception($"Expected one initial extended handshake, got {receivedHandshakes}");
+
+            // A normal peer remains upload_only=0 by default; metadata arrival
+            // must not trigger a duplicate extended handshake.
             await a.SetUploadOnlyAsync(false);
             await Task.Delay(100);
-            if (Convert.ToInt64(b.PeerExtendedHandshake["upload_only"]) != 0)
+            if (receivedHandshakes != 1)
+                throw new Exception("Setting the default upload_only=0 sent a duplicate handshake");
+
+            await a.SetUploadOnlyAsync(true);
+            await Task.Delay(100);
+            if (receivedHandshakes != 2 ||
+                Convert.ToInt64(b.PeerExtendedHandshake!["upload_only"]) != 1)
+                throw new Exception("Live upload_only=1 update was not delivered");
+
+            await a.SetUploadOnlyAsync(false);
+            await Task.Delay(100);
+            if (receivedHandshakes != 3 ||
+                Convert.ToInt64(b.PeerExtendedHandshake!["upload_only"]) != 0)
                 throw new Exception("Live upload_only=0 update was not delivered");
         }
         finally { a.Destroy(); b.Destroy(); }
