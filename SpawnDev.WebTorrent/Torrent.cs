@@ -183,11 +183,17 @@ public partial class Torrent : IAsyncDisposable
 
     /// <summary>BEP 21: this torrent has verified pieces, but no currently selected or
     /// on-demand pieces remain to download. It stays connected and continues uploading.</summary>
-    public bool IsPartialSeed => HasMetadata && !Paused && !Destroyed && Bitfield.Length > 0
-        && _verifiedPieceCount > 0 && _verifiedPieceCount < Bitfield.Length
-        && _selections.Length > 0
-        && (_selections.Length == 0 ? _deselect : _selectedVerifiedPieceCount == _selectedPieceIndices.Count)
-        && _criticalMissingCount == 0;
+    public bool IsPartialSeed
+    {
+        get
+        {
+            var completion = CompletionSnapshot();
+            return HasMetadata && !Paused && !Destroyed && Bitfield.Length > 0
+                && completion.verified > 0 && completion.verified < Bitfield.Length
+                && (_selections.Length == 0 ? _deselect : completion.selectedVerified == completion.selectedCount)
+                && completion.criticalMissing == 0;
+        }
+    }
 
     /// <summary>Current tracker counters. Left is based on torrent-wide verified bytes,
     /// not the currently selected files.</summary>
@@ -1637,8 +1643,9 @@ public partial class Torrent : IAsyncDisposable
         // streaming media player's small high-priority tail (moov) request to actually outrank the front.
         _selections.Insert(new SelectionItem { From = start, To = end, Priority = priority, IsStreamSelection = isStreamSelection });
         RefreshSelectedPieceAccounting();
-        if (_selectedVerifiedPieceCount < _selectedPieceIndices.Count ||
-            (_selections.Length == 0 && _verifiedPieceCount < Bitfield.Length))
+        var completion = CompletionSnapshot();
+        if (completion.selectedVerified < completion.selectedCount ||
+            (_selections.Length == 0 && completion.verified < Bitfield.Length))
             Done = false;
         else if (!Done)
             CheckDone();
@@ -1654,9 +1661,10 @@ public partial class Torrent : IAsyncDisposable
         // abandoned stream's pieces stop being prioritized.
         _selections.Remove(new SelectionItem { From = start, To = end, IsStreamSelection = isStreamSelection });
         RefreshSelectedPieceAccounting();
+        var completion = CompletionSnapshot();
         bool selectedWorkComplete = _selections.Length > 0
-            ? _selectedVerifiedPieceCount == _selectedPieceIndices.Count
-            : _verifiedPieceCount == Bitfield.Length;
+            ? completion.selectedVerified == completion.selectedCount
+            : completion.verified == Bitfield.Length;
         if (!selectedWorkComplete)
             Done = false;
         else if (!Done)
@@ -1671,7 +1679,7 @@ public partial class Torrent : IAsyncDisposable
         {
             if (_critical.TryAdd(i, true) && i >= 0 && i < Bitfield.Length && !Bitfield[i])
             {
-                _criticalMissingCount++;
+                lock (_completionLock) _criticalMissingCount++;
                 Done = false;
             }
         }
@@ -1840,7 +1848,9 @@ public partial class Torrent : IAsyncDisposable
                 // the piece leaks into _critical forever - the critical-first pass then burns every pass on stale
                 // pieces and the sort grows unbounded.
                 if (_critical.TryRemove(pieceIdx, out _) && !Bitfield[pieceIdx])
-                    _criticalMissingCount--;
+                {
+                    lock (_completionLock) _criticalMissingCount--;
+                }
                 UpdatePartialSeedState();
                 if (TraceEnsurePiece)
                     EnsureWaitMs += System.Diagnostics.Stopwatch.GetElapsedTime(_tw).TotalMilliseconds;
@@ -2093,7 +2103,7 @@ public partial class Torrent : IAsyncDisposable
         // A torrent restored paused never ran SetMetadata's default-select (that's gated on !Paused), so it has no
         // selections and UpdateWires would request nothing. Select all remaining pieces now so resume actually
         // downloads. (No-op when already selected, deselect-mode, or complete.)
-        if (!_deselect && Pieces.Length > 0 && _verifiedPieceCount < Bitfield.Length && _selections.Length == 0)
+        if (!_deselect && Pieces.Length > 0 && CompletionSnapshot().verified < Bitfield.Length && _selections.Length == 0)
         {
             _selections.Insert(new SelectionItem { From = 0, To = Pieces.Length - 1, Priority = 0 });
             Done = false;
