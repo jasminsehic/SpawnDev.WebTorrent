@@ -112,6 +112,7 @@ public partial class Torrent
     private RarityMap? _rarityMap;
     private Selections _selections = new();
     private System.Collections.Concurrent.ConcurrentDictionary<int, bool> _critical = new();
+    private readonly object _completionLock = new();
     private int _verifiedPieceCount;
     private readonly HashSet<int> _selectedPieceIndices = new();
     private int _selectedVerifiedPieceCount;
@@ -119,39 +120,54 @@ public partial class Torrent
 
     internal void RebuildCompletionAccounting()
     {
-        _verifiedPieceCount = Bitfield.Count(have => have);
-        _selectedPieceIndices.Clear();
-        foreach (var selection in _selections.ToArray())
+        lock (_completionLock)
         {
-            int from = Math.Max(0, selection.From);
-            int to = Math.Min(Bitfield.Length - 1, selection.To);
-            for (int i = from; i <= to; i++) _selectedPieceIndices.Add(i);
+            _verifiedPieceCount = Bitfield.Count(have => have);
+            _selectedPieceIndices.Clear();
+            foreach (var selection in _selections.ToArray())
+            {
+                int from = Math.Max(0, selection.From);
+                int to = Math.Min(Bitfield.Length - 1, selection.To);
+                for (int i = from; i <= to; i++) _selectedPieceIndices.Add(i);
+            }
+            _selectedVerifiedPieceCount = _selectedPieceIndices.Count(i => Bitfield[i]);
+            _criticalMissingCount = _critical.Keys.Count(i => i >= 0 && i < Bitfield.Length && !Bitfield[i]);
         }
-        _selectedVerifiedPieceCount = _selectedPieceIndices.Count(i => Bitfield[i]);
-        _criticalMissingCount = _critical.Keys.Count(i => i >= 0 && i < Bitfield.Length && !Bitfield[i]);
     }
 
     private void RefreshSelectedPieceAccounting()
     {
-        _selectedPieceIndices.Clear();
-        foreach (var selection in _selections.ToArray())
+        lock (_completionLock)
         {
-            int from = Math.Max(0, selection.From);
-            int to = Math.Min(Bitfield.Length - 1, selection.To);
-            for (int i = from; i <= to; i++) _selectedPieceIndices.Add(i);
+            _selectedPieceIndices.Clear();
+            foreach (var selection in _selections.ToArray())
+            {
+                int from = Math.Max(0, selection.From);
+                int to = Math.Min(Bitfield.Length - 1, selection.To);
+                for (int i = from; i <= to; i++) _selectedPieceIndices.Add(i);
+            }
+            _selectedVerifiedPieceCount = _selectedPieceIndices.Count(i => Bitfield[i]);
         }
-        _selectedVerifiedPieceCount = _selectedPieceIndices.Count(i => Bitfield[i]);
     }
 
     private void SetPieceVerified(int index, bool verified)
     {
-        if (index < 0 || index >= Bitfield.Length || Bitfield[index] == verified) return;
-        Bitfield[index] = verified;
-        _verifiedPieceCount += verified ? 1 : -1;
-        if (_selectedPieceIndices.Contains(index))
-            _selectedVerifiedPieceCount += verified ? 1 : -1;
-        if (_critical.ContainsKey(index))
-            _criticalMissingCount += verified ? -1 : 1;
+        lock (_completionLock)
+        {
+            if (index < 0 || index >= Bitfield.Length || Bitfield[index] == verified) return;
+            Bitfield[index] = verified;
+            _verifiedPieceCount += verified ? 1 : -1;
+            if (_selectedPieceIndices.Contains(index))
+                _selectedVerifiedPieceCount += verified ? 1 : -1;
+            if (_critical.ContainsKey(index))
+                _criticalMissingCount += verified ? -1 : 1;
+        }
+    }
+
+    private (int verified, int selectedVerified, int selectedCount, int criticalMissing) CompletionSnapshot()
+    {
+        lock (_completionLock)
+            return (_verifiedPieceCount, _selectedVerifiedPieceCount, _selectedPieceIndices.Count, _criticalMissingCount);
     }
     // ConcurrentDictionary: written from RequestBlock + the wire-request callbacks, which on the
     // multi-threaded desktop runtime run concurrently (same reason MemoryChunkStore is concurrent). Entries
@@ -1109,9 +1125,10 @@ public partial class Torrent
 
         // Counters are maintained as pieces change and rebuilt only when metadata,
         // the bitfield or selections are replaced. Completion is O(1) per piece.
+        var completion = CompletionSnapshot();
         bool allDone = _selections.Length > 0
-            ? _selectedVerifiedPieceCount == _selectedPieceIndices.Count
-            : _verifiedPieceCount == Bitfield.Length;
+            ? completion.selectedVerified == completion.selectedCount
+            : completion.verified == Bitfield.Length;
 
         if (allDone)
         {
@@ -1119,7 +1136,7 @@ public partial class Torrent
             // Lazy-Hash: once the WHOLE file is present every piece hash has been computed, so finalize the real
             // infohash BEFORE OnDone fires (consumers then see an identified, seedable torrent). Requires ALL
             // pieces (not just a selected subset) so the computed info dict is complete.
-            bool wholeTorrent = _verifiedPieceCount == Bitfield.Length;
+            bool wholeTorrent = completion.verified == Bitfield.Length;
             if (LazyHash && wholeTorrent) FinalizeLazyHash();
             // Tell the trackers (before, every WebSocket re-announce repeated the "started" left forever, so a
             // finished download stayed a leecher in the swarm stats). Only for the WHOLE torrent, not a selection.
