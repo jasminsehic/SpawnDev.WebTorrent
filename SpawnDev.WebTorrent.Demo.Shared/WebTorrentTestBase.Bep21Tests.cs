@@ -273,6 +273,28 @@ public abstract partial class WebTorrentTestBase
             throw new Exception($"Unpaused reannounce did not track live state: {string.Join(" | ", requests)}");
     }
 
+    [TestMethod]
+    public async Task Bep21_Selections_ConcurrentUpdatesRemainConsistent()
+    {
+        var selections = new Selections();
+        var workers = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
+        {
+            for (int i = 0; i < 500; i++)
+            {
+                var from = worker * 1000 + i * 2;
+                selections.Insert(new SelectionItem { From = from, To = from + 1, Priority = worker });
+                selections.Remove(new SelectionItem { From = from, To = from });
+                _ = selections.Length;
+                _ = selections.Get(0);
+                _ = selections.ToArray();
+            }
+        })).ToArray();
+
+        await Task.WhenAll(workers);
+        if (selections.Any(item => item == null || item.From > item.To))
+            throw new Exception("Concurrent selection updates left an invalid selection entry");
+    }
+
     private sealed class Bep21RecordingHandler : HttpMessageHandler
     {
         public ConcurrentQueue<Uri> Requests { get; } = new();
