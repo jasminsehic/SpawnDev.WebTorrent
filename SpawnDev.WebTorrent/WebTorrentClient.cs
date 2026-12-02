@@ -956,6 +956,7 @@ public class WebTorrentClient : IAsyncDisposable
             torrent.Pieces[i] = new Piece(0);
         }
 
+        torrent.RebuildCompletionAccounting();
         return await RegisterSeededAsync(torrent);
     }
 
@@ -982,6 +983,7 @@ public class WebTorrentClient : IAsyncDisposable
             torrent.Bitfield[i] = true;
             torrent.Pieces[i] = new Piece(0);
         }
+        torrent.RebuildCompletionAccounting();
         return await RegisterSeededAsync(torrent);
     }
 
