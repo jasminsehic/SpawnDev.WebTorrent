@@ -1,0 +1,60 @@
+name: BEP 21 validation
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - work/bep21-partial-seed-client
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bep21:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PMT_FILTER: Bep21
+      PMT_DOTNET_IDLE_SECONDS: 600
+      PMT_DOTNET_MAX_SECONDS: 3600
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore test project
+        run: dotnet restore PlaywrightMultiTest/PlaywrightMultiTest.csproj
+
+      - name: Build test project
+        run: dotnet build PlaywrightMultiTest/PlaywrightMultiTest.csproj --configuration Release --no-restore
+
+      - name: Install Chrome and Playwright dependencies
+        shell: bash
+        run: |
+          pwsh PlaywrightMultiTest/bin/Release/net10.0/playwright.ps1 install --with-deps chrome
+
+      - name: Run BEP 21 tests
+        shell: bash
+        run: |
+          xvfb-run --auto-servernum dotnet test PlaywrightMultiTest/PlaywrightMultiTest.csproj \
+            --configuration Release \
+            --no-build \
+            --logger "console;verbosity=normal" \
+            --logger "trx;LogFileName=bep21-tests.trx"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bep21-test-results
+          path: |
+            **/TestResults/*.trx
+            PlaywrightMultiTest/init_status.log
+          if-no-files-found: ignore
