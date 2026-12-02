@@ -201,15 +201,18 @@ public partial class Torrent : IAsyncDisposable
     {
         get
         {
-            long total = 0;
-            for (int i = 0; i < Bitfield.Length; i++)
+            lock (_completionLock)
             {
-                if (!Bitfield[i]) continue;
-                total += i < _pieceLengths.Length
-                    ? _pieceLengths[i]
-                    : (i == Bitfield.Length - 1 ? LastPieceLength : PieceLength);
+                long total = 0;
+                for (int i = 0; i < Bitfield.Length; i++)
+                {
+                    if (!Bitfield[i]) continue;
+                    total += i < _pieceLengths.Length
+                        ? _pieceLengths[i]
+                        : (i == Bitfield.Length - 1 ? LastPieceLength : PieceLength);
+                }
+                return Math.Min(total, Length);
             }
-            return Math.Min(total, Length);
         }
     }
 
@@ -255,11 +258,13 @@ public partial class Torrent : IAsyncDisposable
 
     private void FlushPartialSeedState()
     {
+        // Read completion accounting before taking the partial-state lock. The
+        // reverse order can deadlock against UpdatePartialSeedState.
+        bool current = IsPartialSeed;
         bool? nextState = null;
         lock (_partialSeedLock)
         {
             if (Destroyed) return;
-            bool current = IsPartialSeed;
             if (current != _lastPartialSeed)
             {
                 _lastPartialSeed = current;
@@ -1641,14 +1646,18 @@ public partial class Torrent : IAsyncDisposable
         // isStreamSelection=true keeps this range a SEPARATE entry (not concatenated into the whole-file
         // selection), so its priority is preserved instead of smeared across every piece — required for a
         // streaming media player's small high-priority tail (moov) request to actually outrank the front.
-        _selections.Insert(new SelectionItem { From = start, To = end, Priority = priority, IsStreamSelection = isStreamSelection });
-        RefreshSelectedPieceAccounting();
-        var completion = CompletionSnapshot();
-        if (completion.selectedVerified < completion.selectedCount ||
-            (_selections.Length == 0 && completion.verified < Bitfield.Length))
-            Done = false;
-        else if (!Done)
-            CheckDone();
+        bool checkDone;
+        lock (_completionLock)
+        {
+            _selections.Insert(new SelectionItem { From = start, To = end, Priority = priority, IsStreamSelection = isStreamSelection });
+            RefreshSelectedPieceAccounting();
+            var completion = CompletionSnapshot();
+            if (completion.selectedVerified < completion.selectedCount ||
+                (_selections.Length == 0 && completion.verified < Bitfield.Length))
+                Done = false;
+            checkDone = !Done;
+        }
+        if (checkDone) CheckDone();
         UpdatePartialSeedState();
         UpdateWires();
     }
@@ -1659,16 +1668,20 @@ public partial class Torrent : IAsyncDisposable
         // streaming priority range (added with isStreamSelection: true) is ONLY removed when this is passed
         // true. Default false preserves existing whole-file/regular Deselect callers. Re-run the picker so an
         // abandoned stream's pieces stop being prioritized.
-        _selections.Remove(new SelectionItem { From = start, To = end, IsStreamSelection = isStreamSelection });
-        RefreshSelectedPieceAccounting();
-        var completion = CompletionSnapshot();
-        bool selectedWorkComplete = _selections.Length > 0
-            ? completion.selectedVerified == completion.selectedCount
-            : completion.verified == Bitfield.Length;
-        if (!selectedWorkComplete)
-            Done = false;
-        else if (!Done)
-            CheckDone();
+        bool checkDone;
+        lock (_completionLock)
+        {
+            _selections.Remove(new SelectionItem { From = start, To = end, IsStreamSelection = isStreamSelection });
+            RefreshSelectedPieceAccounting();
+            var completion = CompletionSnapshot();
+            bool selectedWorkComplete = _selections.Length > 0
+                ? completion.selectedVerified == completion.selectedCount
+                : completion.verified == Bitfield.Length;
+            if (!selectedWorkComplete)
+                Done = false;
+            checkDone = selectedWorkComplete && !Done;
+        }
+        if (checkDone) CheckDone();
         UpdatePartialSeedState();
         UpdateWires();
     }

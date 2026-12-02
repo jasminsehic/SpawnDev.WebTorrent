@@ -1019,7 +1019,7 @@ public partial class Torrent
     /// </summary>
     public void OnWireWithMetadata(Wire wire)
     {
-        if (wire.Type != "webSeed") _ = wire.SetUploadOnlyAsync(IsPartialSeed);
+        if (wire.Type != "webSeed") _ = wire.SetUploadOnlyAsync(StablePartialSeed);
         wire.SetTimeout(PieceTimeoutMs);
 
         // Send our bitfield (or HaveNone if empty)
