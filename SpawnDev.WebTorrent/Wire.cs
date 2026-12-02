@@ -923,7 +923,11 @@ public class Wire : IAsyncDisposable
         await _extendedHandshakeSendLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            await SendExtendedHandshakeCoreAsync().ConfigureAwait(false);
+            // The initial handshake can be requested by both the local handshake
+            // path and the remote-handshake callback. Recheck under the lock so
+            // those concurrent paths cannot send the same handshake twice.
+            if (!_extendedHandshakeSent)
+                await SendExtendedHandshakeCoreAsync().ConfigureAwait(false);
         }
         finally
         {

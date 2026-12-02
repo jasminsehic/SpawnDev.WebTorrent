@@ -170,10 +170,10 @@ public abstract partial class WebTorrentTestBase
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         var accept = listener.AcceptTcpClientAsync();
-        var outgoing = new TcpPeer(initiator: true);
+        await using var outgoing = new TcpPeer(initiator: true);
         await outgoing.ConnectAsync($"127.0.0.1:{port}");
         using var accepted = await accept.WaitAsync(TimeSpan.FromSeconds(10));
-        var incoming = new TcpPeer(initiator: false);
+        await using var incoming = new TcpPeer(initiator: false);
         await incoming.AttachAsync(accepted);
 
         // Wire up the initiating side before the seed sends its handshake.

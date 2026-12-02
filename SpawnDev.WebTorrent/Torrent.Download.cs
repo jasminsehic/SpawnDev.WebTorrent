@@ -105,8 +105,8 @@ public partial class Torrent
 
     public string Strategy { get; set; } = "rarest";  // JS default is "sequential" but rarest is correct for interop
     public bool Done { get; set; }
-    private bool _onDoneRaised;
-    internal void MarkCompletionNotificationRaised() => _onDoneRaised = true;
+    private int _onDoneRaised;
+    internal void MarkCompletionNotificationRaised() => Interlocked.Exchange(ref _onDoneRaised, 1);
     public bool Ready { get; set; }
     public bool[] Bitfield { get; set; } = Array.Empty<bool>();
 
@@ -1142,11 +1142,8 @@ public partial class Torrent
             // Tell the trackers (before, every WebSocket re-announce repeated the "started" left forever, so a
             // finished download stayed a leecher in the swarm stats). Only for the WHOLE torrent, not a selection.
             if (wholeTorrent) AnnounceCompletedOnce();
-            if (!_onDoneRaised)
-            {
-                _onDoneRaised = true;
+            if (Interlocked.Exchange(ref _onDoneRaised, 1) == 0)
                 OnDone?.Invoke();
-            }
             OnIdle?.Invoke();
             // AFTER the events, never before: the unpack moves the whole torrent (~2.9 s/GB measured), and
             // holding OnDone for that would make completion look like a stall. Reads are correct either
