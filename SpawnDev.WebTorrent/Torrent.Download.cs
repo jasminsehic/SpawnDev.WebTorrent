@@ -116,6 +116,7 @@ public partial class Torrent
     private readonly object _completionLock = new();
     private int _verifiedPieceCount;
     private readonly HashSet<int> _selectedPieceIndices = new();
+    private int[] _selectedPieceRefCounts = Array.Empty<int>();
     private int _selectedVerifiedPieceCount;
     private int _criticalMissingCount;
 
@@ -124,14 +125,7 @@ public partial class Torrent
         lock (_completionLock)
         {
             _verifiedPieceCount = Bitfield.Count(have => have);
-            _selectedPieceIndices.Clear();
-            foreach (var selection in _selections.ToArray())
-            {
-                int from = Math.Max(0, selection.From);
-                int to = Math.Min(Bitfield.Length - 1, selection.To);
-                for (int i = from; i <= to; i++) _selectedPieceIndices.Add(i);
-            }
-            _selectedVerifiedPieceCount = _selectedPieceIndices.Count(i => Bitfield[i]);
+            RebuildSelectedPieceAccountingCore();
             _criticalMissingCount = _critical.Keys.Count(i => i >= 0 && i < Bitfield.Length && !Bitfield[i]);
         }
     }
@@ -139,15 +133,55 @@ public partial class Torrent
     private void RefreshSelectedPieceAccounting()
     {
         lock (_completionLock)
+            RebuildSelectedPieceAccountingCore();
+    }
+
+    private void RebuildSelectedPieceAccountingCore()
+    {
+        _selectedPieceIndices.Clear();
+        _selectedPieceRefCounts = new int[Bitfield.Length];
+        foreach (var selection in _selections.ToArray())
         {
-            _selectedPieceIndices.Clear();
-            foreach (var selection in _selections.ToArray())
+            int from = Math.Max(0, selection.From);
+            int to = Math.Min(Bitfield.Length - 1, selection.To);
+            for (int i = from; i <= to; i++)
             {
-                int from = Math.Max(0, selection.From);
-                int to = Math.Min(Bitfield.Length - 1, selection.To);
-                for (int i = from; i <= to; i++) _selectedPieceIndices.Add(i);
+                if (_selectedPieceRefCounts[i]++ == 0)
+                    _selectedPieceIndices.Add(i);
             }
-            _selectedVerifiedPieceCount = _selectedPieceIndices.Count(i => Bitfield[i]);
+        }
+        _selectedVerifiedPieceCount = _selectedPieceIndices.Count(i => Bitfield[i]);
+    }
+
+    // Stream selections are range-based and may be added/removed for every media read.
+    // Keep their accounting proportional to the changed range rather than rebuilding
+    // the set of all selected pieces for the entire torrent on each request.
+    private void AddStreamSelectionAccounting(int from, int to)
+    {
+        from = Math.Max(0, from);
+        to = Math.Min(Bitfield.Length - 1, to);
+        for (int i = from; i <= to; i++)
+        {
+            if (_selectedPieceRefCounts[i]++ == 0)
+            {
+                _selectedPieceIndices.Add(i);
+                if (Bitfield[i]) _selectedVerifiedPieceCount++;
+            }
+        }
+    }
+
+    private void RemoveStreamSelectionAccounting(int from, int to)
+    {
+        from = Math.Max(0, from);
+        to = Math.Min(Bitfield.Length - 1, to);
+        for (int i = from; i <= to; i++)
+        {
+            if (_selectedPieceRefCounts[i] <= 0) continue;
+            if (--_selectedPieceRefCounts[i] == 0)
+            {
+                _selectedPieceIndices.Remove(i);
+                if (Bitfield[i]) _selectedVerifiedPieceCount--;
+            }
         }
     }
 

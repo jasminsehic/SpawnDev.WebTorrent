@@ -179,7 +179,14 @@ public class Discovery : IAsyncDisposable
             tasks.Add(AnnounceWithIsolation(() => t.AnnounceAsync(opts), $"http:{t.AnnounceUrl}"));
         foreach (var t in _udpTrackers)
         {
-            if (!t.IsConnected)
+            // StopAsync owns the UDP stopped announce and closes the socket. Routing
+            // "stopped" through AnnounceAsync and then disposing the tracker used to
+            // send the same event twice.
+            if (opts.Event == "stopped")
+            {
+                tasks.Add(AnnounceWithIsolation(() => t.StopAsync(), "udp"));
+            }
+            else if (!t.IsConnected)
             {
                 // 6881 default = classic BitTorrent. opts.Port > 0 means we have
                 // a TcpListenerService and want trackers to put us in their

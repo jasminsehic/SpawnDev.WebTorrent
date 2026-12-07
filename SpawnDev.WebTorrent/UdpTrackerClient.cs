@@ -32,6 +32,7 @@ public class UdpTrackerClient : IAsyncDisposable
     public int CurrentPort => _currentPort;
     private int _announceIntervalSecs = 1800;
     private CancellationTokenSource? _reAnnounceCts;
+    private int _stopStarted;
 
     public bool IsConnected => _udp != null && _connectionExpiry > DateTime.UtcNow;
 
@@ -59,6 +60,7 @@ public class UdpTrackerClient : IAsyncDisposable
     /// announce this client sends on its own (start, periodic, stop). Null = 0 / 0 / unknown.</param>
     public async Task StartAsync(byte[] infoHash, int port, CancellationToken ct = default, Func<AnnounceOptions>? stats = null)
     {
+        Interlocked.Exchange(ref _stopStarted, 0);
         _stats = stats;
         if (OperatingSystem.IsBrowser()) return; // UDP not available in browser
 
@@ -233,6 +235,7 @@ public class UdpTrackerClient : IAsyncDisposable
 
     public async Task StopAsync()
     {
+        if (Interlocked.Exchange(ref _stopStarted, 1) != 0) return;
         _reAnnounceCts?.Cancel();
 
         if (_udp != null && _currentInfoHash != null && _connectionExpiry > DateTime.UtcNow)

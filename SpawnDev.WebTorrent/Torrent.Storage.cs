@@ -97,10 +97,12 @@ public partial class Torrent
             {
                 if (Bitfield[i]) continue;
                 if (!await fileStore.PieceExistsAsync(i, ct).ConfigureAwait(false)) continue;
-                Bitfield[i] = true;
+                SetPieceVerified(i, true);
                 Pieces[i] = new Piece(0);
             }
-            if (PieceCount > 0 && Bitfield.All(b => b)) Done = true;
+            RebuildCompletionAccounting();
+            if (!Done) CheckDone();
+            else UpdatePartialSeedState();
             Console.WriteLine($"[Torrent] '{Name}': migrated {copied} piece(s) from {oldBase} into the "
                 + "content-file layout - no re-download needed.");
 

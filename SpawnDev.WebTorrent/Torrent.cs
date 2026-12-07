@@ -226,7 +226,7 @@ public partial class Torrent : IAsyncDisposable
         Event = StablePartialSeed ? "paused" : null,
         Uploaded = UploadedTotal,
         Downloaded = Downloaded,
-        Left = Math.Max(0, Length - VerifiedBytes),
+        Left = HasMetadata && Length > 0 ? Math.Max(0, Length - VerifiedBytes) : -1,
         Port = _client?.AdvertisedTcpPort ?? 0
     };
 
@@ -1111,19 +1111,6 @@ public partial class Torrent : IAsyncDisposable
     // DISCOVERY
     // ========================
 
-    /// <summary>
-    /// uploaded / downloaded / left for a tracker announce, read fresh for every announce (periodic ones included).
-    /// left is the bytes still to download; -1 (unknown) before the metadata arrives, so a magnet that has not
-    /// resolved yet is never reported as a seed.
-    /// </summary>
-    internal AnnounceOptions CurrentAnnounceStats() => new()
-    {
-        Uploaded = UploadedTotal,
-        Downloaded = Downloaded,
-        Left = HasMetadata && Length > 0 ? Math.Max(Length - Downloaded, 0) : -1,
-        Port = _client?.AdvertisedTcpPort ?? 0,
-    };
-
     // "completed" goes to the trackers once, when a download that STARTED incomplete finishes the whole torrent
     // (BEP 3). A torrent that was already complete when it started (a seed) never sends it.
     private bool _startedIncomplete;
@@ -1162,7 +1149,7 @@ public partial class Torrent : IAsyncDisposable
         _discovery.OnTrackerUpdate += (update) => TrackerStats[update.AnnounceUrl] = update;
 
         // Advertise our TCP listener port to mainline trackers so other clients can dial us in (0 if no advertising
-        // enabled / no listener bound). uploaded / downloaded / left come from CurrentAnnounceStats.
+        // enabled / no listener bound). Uploaded / downloaded / left come from CurrentAnnounceOptions.
         _lastPartialSeed = IsPartialSeed;
         var started = CurrentAnnounceOptions();
         if (!IsPartialSeed) started.Event = "started";
@@ -1650,11 +1637,17 @@ public partial class Torrent : IAsyncDisposable
         lock (_completionLock)
         {
             _selections.Insert(new SelectionItem { From = start, To = end, Priority = priority, IsStreamSelection = isStreamSelection });
-            RefreshSelectedPieceAccounting();
+            if (isStreamSelection)
+                AddStreamSelectionAccounting(start, end);
+            else
+                RefreshSelectedPieceAccounting();
             var completion = CompletionSnapshot();
             if (completion.selectedVerified < completion.selectedCount ||
                 (_selections.Length == 0 && completion.verified < Bitfield.Length))
+            {
                 Done = false;
+                Interlocked.Exchange(ref _onDoneRaised, 0);
+            }
             checkDone = !Done;
         }
         if (checkDone) CheckDone();
@@ -1671,14 +1664,26 @@ public partial class Torrent : IAsyncDisposable
         bool checkDone;
         lock (_completionLock)
         {
+            bool hadSelection = !isStreamSelection || _selections.ToArray().Any(s =>
+                s.IsStreamSelection && s.From == start && s.To == end);
             _selections.Remove(new SelectionItem { From = start, To = end, IsStreamSelection = isStreamSelection });
-            RefreshSelectedPieceAccounting();
+            if (isStreamSelection)
+            {
+                if (hadSelection) RemoveStreamSelectionAccounting(start, end);
+            }
+            else
+            {
+                RefreshSelectedPieceAccounting();
+            }
             var completion = CompletionSnapshot();
             bool selectedWorkComplete = _selections.Length > 0
                 ? completion.selectedVerified == completion.selectedCount
                 : completion.verified == Bitfield.Length;
             if (!selectedWorkComplete)
+            {
                 Done = false;
+                Interlocked.Exchange(ref _onDoneRaised, 0);
+            }
             checkDone = selectedWorkComplete && !Done;
         }
         if (checkDone) CheckDone();
