@@ -86,6 +86,116 @@ public class DesktopAnnounceStatsTest
     }
 
 
+
+    [Test]
+    public async Task Bep21_MagnetWithoutMetadataAnnouncesUnknownRemainingBytes()
+    {
+        var torrent = new Torrent { InfoHash = new string('a', 40) };
+        Assert.That(torrent.CurrentAnnounceOptions().Left, Is.EqualTo(-1));
+    }
+
+    [Test]
+    public async Task Bep21_MigratedPiecesUpdateCompletionAccounting()
+    {
+        var torrent = new Torrent
+        {
+            Bitfield = new[] { false, false },
+            Pieces = new[] { new Piece(1), new Piece(1) }
+        };
+        int doneEvents = 0;
+        torrent.OnDone += () => doneEvents++;
+        var markMigrated = typeof(Torrent).GetMethod(
+            "MarkMigratedPiece",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        markMigrated.Invoke(torrent, new object[] { 0 });
+        markMigrated.Invoke(torrent, new object[] { 1 });
+        var checkDone = typeof(Torrent).GetMethod(
+            "CheckDone",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        checkDone.Invoke(torrent, null);
+        Assert.That(torrent.Done, Is.True);
+        Assert.That(doneEvents, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Bep21_StreamSelectionAccountingIsIncremental()
+    {
+        var torrent = new Torrent { Bitfield = new bool[100_000] };
+        var rebuild = typeof(Torrent).GetMethod(
+            "RebuildCompletionAccounting",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        rebuild.Invoke(torrent, null);
+        var field = typeof(Torrent).GetField(
+            "_selectedPieceRefCounts",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var initial = field.GetValue(torrent);
+
+        torrent.Select(100, 120, isStreamSelection: true);
+        Assert.That(field.GetValue(torrent), Is.SameAs(initial));
+        torrent.Select(50_000, 50_020, isStreamSelection: true);
+        Assert.That(field.GetValue(torrent), Is.SameAs(initial));
+        torrent.Deselect(100, 120, isStreamSelection: true);
+        Assert.That(field.GetValue(torrent), Is.SameAs(initial));
+    }
+
+    [Test, CancelAfter(60000)]
+    public async Task Bep21_SelectionCompletionCanFireAgain()
+    {
+        const int pieceLength = 16 * 1024;
+        byte[] data = new byte[pieceLength * 2 + 731];
+        new Random(821).NextBytes(data);
+        var options = new TorrentCreatorOptions { PieceLength = pieceLength };
+        var (_, metadata) = TorrentCreator.CreateFromBytes("bep21-done-again.bin", data, options);
+
+        await using var seedClient = new WebTorrentClient(Isolated());
+        await using var leechClient = new WebTorrentClient(Isolated());
+        var seedTorrent = await seedClient.SeedAsync("bep21-done-again.bin", data, options);
+        var leechTorrent = new Torrent();
+        leechTorrent.InitFromMetadata(metadata, leechClient, new AddTorrentOptions());
+        int doneEvents = 0;
+        leechTorrent.OnDone += () => Interlocked.Increment(ref doneEvents);
+        leechTorrent.Deselect(0, metadata.PieceCount - 1);
+        leechTorrent.Select(0, 0);
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var accept = listener.AcceptTcpClientAsync();
+        await using var outgoing = new TcpPeer(initiator: true);
+        await outgoing.ConnectAsync($"127.0.0.1:{port}");
+        using var accepted = await accept.WaitAsync(TimeSpan.FromSeconds(10));
+        await using var incoming = new TcpPeer(initiator: false);
+        await incoming.AttachAsync(accepted);
+        leechTorrent.AddPeer(outgoing);
+        seedTorrent.AddPeer(incoming);
+        incoming.StartReadLoop();
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        async Task WaitUntilAsync(Func<bool> condition, string failure)
+        {
+            while (!condition())
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                await Task.Delay(50, timeout.Token);
+            }
+        }
+
+        await WaitUntilAsync(
+            () => seedTorrent.Wires.Count == 1 && leechTorrent.Wires.Count == 1
+                && seedTorrent.Wires[0].PeerExtendedHandshake != null
+                && leechTorrent.Wires[0].PeerExtendedHandshake != null,
+            "The real TCP handshakes did not complete");
+        await seedTorrent.Wires[0].Unchoke();
+        await WaitUntilAsync(() => leechTorrent.Bitfield[0] && Volatile.Read(ref doneEvents) == 1,
+            "The first selected piece did not complete and raise OnDone");
+
+        leechTorrent.Select(1, metadata.PieceCount - 1);
+        await WaitUntilAsync(
+            () => leechTorrent.Bitfield.All(have => have) && Volatile.Read(ref doneEvents) == 2,
+            "Completing a later selection did not raise OnDone again");
+        Assert.That(await leechTorrent.ReadFileAsync(0, timeout.Token), Is.EqualTo(data));
+    }
+
     [Test, CancelAfter(30000)]
     public async Task Bep21_UdpPausedAndStoppedEventsAreSentOnce()
     {

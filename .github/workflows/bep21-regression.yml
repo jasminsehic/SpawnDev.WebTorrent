@@ -28,5 +28,7 @@ jobs:
         run: dotnet build PlaywrightMultiTest/PlaywrightMultiTest.csproj --no-restore --configuration Release
       - name: Install Chrome for browser tests
         run: pwsh PlaywrightMultiTest/bin/Release/net10.0/playwright.ps1 install --with-deps chrome
+      - name: Red-check each regression test against its removed fix
+        run: python3 PlaywrightMultiTest/bep21_red_check.py
       - name: Run the complete test suite
         run: xvfb-run -a dotnet test PlaywrightMultiTest/PlaywrightMultiTest.csproj --no-build --configuration Release --logger "console;verbosity=normal"
