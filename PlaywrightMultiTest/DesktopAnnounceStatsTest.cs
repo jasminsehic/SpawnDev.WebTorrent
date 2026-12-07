@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using SpawnDev.RTC.Server;
 using SpawnDev.WebTorrent;
 
@@ -82,6 +83,143 @@ public class DesktopAnnounceStatsTest
         Console.WriteLine($"tracker after completion: seeders={seeders} leechers={leechers}");
         Assert.That(seeders, Is.EqualTo(2), "the finished downloader is still a leecher on the tracker");
         Assert.That(leechers, Is.EqualTo(0));
+    }
+
+
+
+    [Test]
+    public async Task Bep21_MagnetWithoutMetadataAnnouncesUnknownRemainingBytes()
+    {
+        var torrent = new Torrent { InfoHash = new string('a', 40) };
+        Assert.That(torrent.CurrentAnnounceOptions().Left, Is.EqualTo(-1));
+    }
+
+    [Test]
+    public async Task Bep21_MigratedPiecesUpdateCompletionAccounting()
+    {
+        var torrent = new Torrent
+        {
+            Bitfield = new[] { false, false },
+            Pieces = new[] { new Piece(1), new Piece(1) }
+        };
+        int doneEvents = 0;
+        torrent.OnDone += () => doneEvents++;
+        var markMigrated = typeof(Torrent).GetMethod(
+            "MarkMigratedPiece",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        markMigrated.Invoke(torrent, new object[] { 0 });
+        markMigrated.Invoke(torrent, new object[] { 1 });
+        var checkDone = typeof(Torrent).GetMethod(
+            "CheckDone",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        checkDone.Invoke(torrent, null);
+        Assert.That(torrent.Done, Is.True);
+        Assert.That(doneEvents, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Bep21_StreamSelectionAccountingIsIncremental()
+    {
+        var torrent = new Torrent { Bitfield = new bool[100_000] };
+        var rebuild = typeof(Torrent).GetMethod(
+            "RebuildCompletionAccounting",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        rebuild.Invoke(torrent, null);
+        var field = typeof(Torrent).GetField(
+            "_selectedPieceRefCounts",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var initial = field.GetValue(torrent);
+
+        torrent.Select(100, 120, isStreamSelection: true);
+        Assert.That(field.GetValue(torrent), Is.SameAs(initial));
+        torrent.Select(50_000, 50_020, isStreamSelection: true);
+        Assert.That(field.GetValue(torrent), Is.SameAs(initial));
+        torrent.Deselect(100, 120, isStreamSelection: true);
+        Assert.That(field.GetValue(torrent), Is.SameAs(initial));
+    }
+
+    [Test, CancelAfter(60000)]
+    public async Task Bep21_SelectionCompletionCanFireAgain()
+    {
+        const int pieceLength = 16 * 1024;
+        byte[] data = new byte[pieceLength * 2 + 731];
+        new Random(821).NextBytes(data);
+        var options = new TorrentCreatorOptions { PieceLength = pieceLength };
+        var (_, metadata) = TorrentCreator.CreateFromBytes("bep21-done-again.bin", data, options);
+
+        await using var seedClient = new WebTorrentClient(Isolated());
+        await using var leechClient = new WebTorrentClient(Isolated());
+        var seedTorrent = await seedClient.SeedAsync("bep21-done-again.bin", data, options);
+        var leechTorrent = new Torrent();
+        leechTorrent.InitFromMetadata(metadata, leechClient, new AddTorrentOptions());
+        int doneEvents = 0;
+        leechTorrent.OnDone += () => Interlocked.Increment(ref doneEvents);
+        leechTorrent.Deselect(0, metadata.PieceCount - 1);
+        leechTorrent.Select(0, 0);
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var accept = listener.AcceptTcpClientAsync();
+        await using var outgoing = new TcpPeer(initiator: true);
+        await outgoing.ConnectAsync($"127.0.0.1:{port}");
+        using var accepted = await accept.WaitAsync(TimeSpan.FromSeconds(10));
+        await using var incoming = new TcpPeer(initiator: false);
+        await incoming.AttachAsync(accepted);
+        leechTorrent.AddPeer(outgoing);
+        seedTorrent.AddPeer(incoming);
+        incoming.StartReadLoop();
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        async Task WaitUntilAsync(Func<bool> condition, string failure)
+        {
+            while (!condition())
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                await Task.Delay(50, timeout.Token);
+            }
+        }
+
+        await WaitUntilAsync(
+            () => seedTorrent.Wires.Count == 1 && leechTorrent.Wires.Count == 1
+                && seedTorrent.Wires[0].PeerExtendedHandshake != null
+                && leechTorrent.Wires[0].PeerExtendedHandshake != null,
+            "The real TCP handshakes did not complete");
+        await seedTorrent.Wires[0].Unchoke();
+        await WaitUntilAsync(() => leechTorrent.Bitfield[0] && Volatile.Read(ref doneEvents) == 1,
+            "The first selected piece did not complete and raise OnDone");
+
+        leechTorrent.Select(1, metadata.PieceCount - 1);
+        await WaitUntilAsync(
+            () => leechTorrent.Bitfield.All(have => have) && Volatile.Read(ref doneEvents) == 2,
+            "Completing a later selection did not raise OnDone again");
+        Assert.That(await leechTorrent.ReadFileAsync(0, timeout.Token), Is.EqualTo(data));
+    }
+
+    [Test, CancelAfter(30000)]
+    public async Task Bep21_UdpPausedAndStoppedEventsAreSentOnce()
+    {
+        await using var tracker = await LocalUdpTrackerFixture.StartAsync();
+        using var http = new HttpClient();
+        await using var discovery = new Discovery(
+            new byte[20], new byte[20], new[] { tracker.AnnounceUrl },
+            _ => throw new InvalidOperationException("No WebRTC tracker in this test"),
+            http);
+
+        await discovery.AnnounceAsync(new AnnounceOptions { Event = "started", Left = 100, Port = 6881 });
+        var startDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (!tracker.Events.Contains(2) && DateTime.UtcNow < startDeadline) await Task.Delay(25);
+        Assert.That(tracker.Events.Count(code => code == 2), Is.EqualTo(1));
+
+        await discovery.AnnounceAsync(new AnnounceOptions { Event = "paused", Left = 100, Port = 6881 });
+        var pausedDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (!tracker.Events.Contains(4) && DateTime.UtcNow < pausedDeadline) await Task.Delay(25);
+        Assert.That(tracker.Events.Count(code => code == 4), Is.EqualTo(1));
+
+        await discovery.StopAsync();
+        await discovery.DisposeAsync();
+        Assert.That(tracker.Events.Count(code => code == 3), Is.EqualTo(1),
+            "The UDP tracker must receive exactly one stopped announce");
     }
 
     /// <summary>
@@ -180,6 +318,12 @@ public class DesktopAnnounceStatsTest
         Assert.That(received, Is.EqualTo(payload[..pieceLength]),
             "The bytes served by the partial seed must match the original payload");
 
+        await WaitForAsync(
+            () => httpTracker.Requests.Any(uri =>
+                uri.Query.Contains("event=paused", StringComparison.OrdinalIgnoreCase)
+                && !uri.Query.Contains("uploaded=0", StringComparison.OrdinalIgnoreCase)),
+            "A real periodic HTTP reannounce did not retain paused state and current upload statistics");
+
         // The second client still wants the other pieces, so it remains a downloader; the original
         // partial seed remains upload-only and its tracker announce remains paused with the same left.
         Assert.That(partialTorrent.IsPartialSeed, Is.True);
@@ -248,6 +392,72 @@ public class DesktopAnnounceStatsTest
             try { _listener.Stop(); } catch { }
             _listener.Close();
             try { await _serveTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+        }
+    }
+
+
+    private sealed class LocalUdpTrackerFixture : IAsyncDisposable
+    {
+        private readonly UdpClient _udp = new(new IPEndPoint(IPAddress.Loopback, 0));
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _serveTask;
+        public System.Collections.Concurrent.ConcurrentQueue<int> Events { get; } = new();
+        public string AnnounceUrl { get; }
+
+        private LocalUdpTrackerFixture()
+        {
+            int port = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
+            AnnounceUrl = $"udp://127.0.0.1:{port}/announce";
+            _serveTask = ServeAsync();
+        }
+
+        public static Task<LocalUdpTrackerFixture> StartAsync()
+            => Task.FromResult(new LocalUdpTrackerFixture());
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    var packet = await _udp.ReceiveAsync(_stop.Token);
+                    var request = packet.Buffer;
+                    if (request.Length < 16) continue;
+                    int action = UdpTrackerClient.ReadInt32BE(request, 8);
+                    int transactionId = UdpTrackerClient.ReadInt32BE(request, 12);
+                    byte[] response;
+                    if (action == 0)
+                    {
+                        response = new byte[16];
+                        UdpTrackerClient.WriteInt32BE(response, 0, 0);
+                        UdpTrackerClient.WriteInt32BE(response, 4, transactionId);
+                        UdpTrackerClient.WriteInt64BE(response, 8, 0x41727101980L);
+                    }
+                    else if (action == 1 && request.Length >= 98)
+                    {
+                        Events.Enqueue(UdpTrackerClient.ReadInt32BE(request, 80));
+                        response = new byte[20];
+                        UdpTrackerClient.WriteInt32BE(response, 0, 1);
+                        UdpTrackerClient.WriteInt32BE(response, 4, transactionId);
+                        UdpTrackerClient.WriteInt32BE(response, 8, 1);
+                        UdpTrackerClient.WriteInt32BE(response, 12, 0);
+                        UdpTrackerClient.WriteInt32BE(response, 16, 0);
+                    }
+                    else continue;
+                    await _udp.SendAsync(response, response.Length, packet.RemoteEndPoint);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (SocketException) when (_stop.IsCancellationRequested) { }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _stop.Cancel();
+            _udp.Dispose();
+            try { await _serveTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+            _stop.Dispose();
         }
     }
 
