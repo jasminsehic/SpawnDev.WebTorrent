@@ -232,6 +232,7 @@ public partial class Torrent : IAsyncDisposable
 
     private readonly object _partialSeedLock = new();
     private bool _lastPartialSeed;
+    private bool? _pendingPartialSeed;
     private Timer? _partialSeedTimer;
 
     private void UpdatePartialSeedState()
@@ -241,13 +242,18 @@ public partial class Torrent : IAsyncDisposable
         {
             if (current == _lastPartialSeed)
             {
+                _pendingPartialSeed = null;
                 _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
                 return;
             }
 
-            // Streaming reads can briefly mark successive pieces critical. Debounce
-            // both entering and leaving upload-only so transient reads do not create
-            // tracker announce storms or repeated extended-handshake updates.
+            // Debounce a state transition, but do not restart its timer every time
+            // another completion/scheduler callback observes the same pending state.
+            // Repeated observations can arrive more frequently than the debounce
+            // interval; restarting here would starve the transition indefinitely.
+            if (_pendingPartialSeed == current) return;
+            _pendingPartialSeed = current;
+
             if (_partialSeedTimer == null)
                 _partialSeedTimer = new Timer(_ => FlushPartialSeedState(), null,
                     TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
@@ -265,6 +271,7 @@ public partial class Torrent : IAsyncDisposable
         lock (_partialSeedLock)
         {
             if (Destroyed) return;
+            _pendingPartialSeed = null;
             if (current != _lastPartialSeed)
             {
                 _lastPartialSeed = current;
