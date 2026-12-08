@@ -242,6 +242,8 @@ public partial class Torrent : IAsyncDisposable
         {
             if (current == _lastPartialSeed)
             {
+                if (_pendingPartialSeed.HasValue)
+                    Console.WriteLine($"[PartialSeed] pending transition cancelled: current={current}, stable={_lastPartialSeed}");
                 _pendingPartialSeed = null;
                 _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
                 return;
@@ -253,6 +255,7 @@ public partial class Torrent : IAsyncDisposable
             // interval; restarting here would starve the transition indefinitely.
             if (_pendingPartialSeed == current) return;
             _pendingPartialSeed = current;
+            Console.WriteLine($"[PartialSeed] transition pending: current={current}, stable={_lastPartialSeed}, debounceMs=5000");
 
             if (_partialSeedTimer == null)
                 _partialSeedTimer = new Timer(_ => FlushPartialSeedState(), null,
@@ -270,12 +273,22 @@ public partial class Torrent : IAsyncDisposable
         bool? nextState = null;
         lock (_partialSeedLock)
         {
-            if (Destroyed) return;
+            if (Destroyed)
+            {
+                Console.WriteLine("[PartialSeed] timer fired after torrent destruction");
+                return;
+            }
+            var pending = _pendingPartialSeed;
             _pendingPartialSeed = null;
             if (current != _lastPartialSeed)
             {
                 _lastPartialSeed = current;
                 nextState = current;
+                Console.WriteLine($"[PartialSeed] transition applied: current={current}, previous={_lastPartialSeed}, pending={pending}");
+            }
+            else
+            {
+                Console.WriteLine($"[PartialSeed] timer fired without transition: current={current}, stable={_lastPartialSeed}, pending={pending}");
             }
             _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
         }
